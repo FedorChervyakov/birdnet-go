@@ -66,7 +66,7 @@ func (a *BirdWeatherAction) Execute(_ context.Context, data any) error {
 	// Check event frequency (supports scientific name lookup)
 	// Decided once per detection so queue retries are neither suppressed nor re-stamped.
 	if !a.rateLimit.allow(func() bool {
-		return a.EventTracker.TrackEventWithNames(a.Result.Species.CommonName, a.Result.Species.ScientificName, BirdWeatherSubmit)
+		return a.EventTracker.TrackEventWithNamesAt(a.Result.Species.CommonName, a.Result.Species.ScientificName, BirdWeatherSubmit, a.Result.Timestamp)
 	}) {
 		return nil
 	}
@@ -252,7 +252,7 @@ func (a *MqttAction) Execute(ctx context.Context, data any) error {
 	// detection: queue retries of this action reuse the first verdict. Inside the
 	// database composite the database step has already decided.
 	if !a.gatedByDatabase && !a.rateLimit.allow(func() bool {
-		return a.EventTracker.TrackEventWithNames(a.Result.Species.CommonName, a.Result.Species.ScientificName, MQTTPublish)
+		return a.EventTracker.TrackEventWithNamesAt(a.Result.Species.CommonName, a.Result.Species.ScientificName, MQTTPublish, a.Result.Timestamp)
 	}) {
 		return nil
 	}
@@ -604,7 +604,7 @@ func (a *SSEAction) Execute(_ context.Context, data any) error {
 
 	// Check event frequency (supports scientific name lookup). Inside the database
 	// composite the database step has already decided.
-	if !a.gatedByDatabase && !a.EventTracker.TrackEventWithNames(a.Result.Species.CommonName, a.Result.Species.ScientificName, SSEBroadcast) {
+	if !a.gatedByDatabase && !a.EventTracker.TrackEventWithNamesAt(a.Result.Species.CommonName, a.Result.Species.ScientificName, SSEBroadcast, a.Result.Timestamp) {
 		return nil
 	}
 

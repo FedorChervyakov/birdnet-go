@@ -58,6 +58,30 @@ func (h *EventHandler) shouldHandleEventLocked(species string, timeout time.Dura
 	return false
 }
 
+// shouldHandleEventAtLocked is the capture-timestamp-aware variant used for
+// detection events. The event time is the detection timestamp: wall-clock for
+// live sources, capture time for companion timeline sources. The interval is
+// measured between events on that same time base instead of against time.Now().
+func (h *EventHandler) shouldHandleEventAtLocked(species string, timeout time.Duration, at time.Time) bool {
+	normalizedSpecies := strings.ToLower(species)
+	if at.IsZero() {
+		at = time.Now()
+	}
+	lastTime, exists := h.LastEventTime[normalizedSpecies]
+	if !exists || at.Sub(lastTime) >= timeout {
+		h.LastEventTime[normalizedSpecies] = at
+		return true
+	}
+	return false
+}
+
+// ShouldHandleEventAt is ShouldHandleEvent using an explicit event timestamp.
+func (h *EventHandler) ShouldHandleEventAt(species string, timeout time.Duration, at time.Time) bool {
+	h.Mutex.Lock()
+	defer h.Mutex.Unlock()
+	return h.shouldHandleEventAtLocked(species, timeout, at)
+}
+
 // ShouldHandleEvent determines whether an event for a given species should be handled,
 // based on the last event time and the specified timeout.
 func (h *EventHandler) ShouldHandleEvent(species string, timeout time.Duration) bool {
@@ -144,6 +168,13 @@ func (et *EventTracker) TrackEvent(species string, eventType EventType) bool {
 // TrackEventWithNames checks if an event for a given species (by common or scientific name) should be processed.
 // This method supports lookup by both common name and scientific name, consistent with include/exclude matching.
 func (et *EventTracker) TrackEventWithNames(commonName, scientificName string, eventType EventType) bool {
+	return et.TrackEventWithNamesAt(commonName, scientificName, eventType, time.Now())
+}
+
+// TrackEventWithNamesAt is TrackEventWithNames with an explicit event time. The
+// throttle interval is measured on that event timeline (capture time for a
+// companion timeline source, wall time for live sources).
+func (et *EventTracker) TrackEventWithNamesAt(commonName, scientificName string, eventType EventType, at time.Time) bool {
 	// Determine tracking key: prefer common name, fall back to scientific name.
 	// This ensures events are rate-limited per-species even if common name is missing.
 	trackingKey := commonName
@@ -185,7 +216,7 @@ func (et *EventTracker) TrackEventWithNames(commonName, scientificName string, e
 	et.Mutex.RUnlock()
 
 	handler.Mutex.Lock()
-	allowEvent := handler.shouldHandleEventLocked(normalizedTrackingKey, effectiveTimeout)
+	allowEvent := handler.shouldHandleEventAtLocked(normalizedTrackingKey, effectiveTimeout, at)
 	handler.Mutex.Unlock()
 
 	return allowEvent

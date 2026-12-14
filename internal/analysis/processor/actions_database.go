@@ -92,7 +92,7 @@ func (a *LogAction) Execute(_ context.Context, data any) error {
 	defer a.mu.Unlock()
 
 	// Check if the event should be handled for this species (supports scientific name lookup)
-	if !a.EventTracker.TrackEventWithNames(a.Result.Species.CommonName, a.Result.Species.ScientificName, LogToFile) {
+	if !a.EventTracker.TrackEventWithNamesAt(a.Result.Species.CommonName, a.Result.Species.ScientificName, LogToFile, a.Result.Timestamp) {
 		return nil
 	}
 
@@ -191,7 +191,7 @@ func (a *DatabaseAction) ExecuteContext(ctx context.Context, _ any) error {
 		// limit the retry into a skip and the detection would never be saved.
 		a.gated = true
 		// Check event frequency (supports scientific name lookup)
-		if !a.EventTracker.TrackEventWithNames(a.Result.Species.CommonName, a.Result.Species.ScientificName, DatabaseSave) {
+		if !a.EventTracker.TrackEventWithNamesAt(a.Result.Species.CommonName, a.Result.Species.ScientificName, DatabaseSave, a.Result.Timestamp) {
 			a.saveState.Store(saveStateSkipped)
 			a.DetectionCtx.markDatabaseSkipped()
 			return nil
