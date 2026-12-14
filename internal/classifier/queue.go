@@ -54,6 +54,9 @@ type AudioTiming struct {
 	// EndPos, whatever their timestamps say. Generation zero means no positions.
 	EndPos     int64
 	Generation uint64
+	// Timeline reports that EndAt is on a companion capture timeline rather
+	// than the wall clock.
+	Timeline bool
 }
 
 // Default buffer size for the results queue

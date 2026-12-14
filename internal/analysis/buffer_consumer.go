@@ -212,7 +212,7 @@ func (c *BufferConsumer) Write(frame audiocore.AudioFrame) error { //nolint:gocr
 				}
 				continue
 			}
-			if writeErr := ab.WriteAt(data, frame.Timestamp); writeErr != nil {
+			if writeErr := ab.WriteAt(data, frame.Timestamp, frame.Timeline); writeErr != nil {
 				GetLogger().Warn("failed to write to analysis buffer",
 					logger.String("source_id", sourceID),
 					logger.String("model_id", t.ModelID),

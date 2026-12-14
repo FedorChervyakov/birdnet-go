@@ -54,8 +54,10 @@ type AnalysisBuffer struct {
 	windowsRead  int64
 
 	// lastWriteAt is the time of the latest accepted, non-empty Write; guarded by
-	// mu. Zero until the first such Write and after Reset.
-	lastWriteAt time.Time
+	// mu. Zero until the first such Write and after Reset. lastWriteTimeline
+	// records whether that time came from a companion capture timeline.
+	lastWriteAt       time.Time
+	lastWriteTimeline bool
 
 	// Ring-space stream positions, guarded by mu. writePos counts the bytes the
 	// ring accepted; readPos counts the bytes read or dropped, so the ring holds
@@ -107,6 +109,8 @@ type WindowInfo struct {
 	// before the first Write. The newest unread byte, and so the end of the
 	// audio still queued behind this window, was written then.
 	LastWriteAt time.Time
+	// Timeline reports that LastWriteAt is on a companion capture timeline.
+	Timeline bool
 	// Backlog is the number of bytes still unread in the ring after this read.
 	// The capture time of the window's last sample is LastWriteAt minus the
 	// duration of Backlog bytes.
@@ -247,13 +251,13 @@ func NewAnalysisBuffer(capacity, overlapSize, readSize int, sourceID string, log
 //
 // Write appends data with the current wall-clock time.
 func (ab *AnalysisBuffer) Write(data []byte) error {
-	return ab.WriteAt(data, time.Now())
+	return ab.WriteAt(data, time.Now(), false)
 }
 
 // WriteAt appends data and records at as the capture time of the last sample
-// in the write. A companion source uses this to keep WindowInfo.LastWriteAt on
+// in the write. A companion source passes timeline=true to keep WindowInfo on
 // the capture timeline; a zero at falls back to the wall clock.
-func (ab *AnalysisBuffer) WriteAt(data []byte, at time.Time) error {
+func (ab *AnalysisBuffer) WriteAt(data []byte, at time.Time, timeline bool) error {
 	if len(data) == 0 {
 		return nil
 	}
@@ -283,6 +287,7 @@ func (ab *AnalysisBuffer) WriteAt(data []byte, at time.Time) error {
 		if _, err = ab.ring.Write(data); err == nil {
 			ab.writePos += int64(len(data))
 			ab.lastWriteAt = at
+			ab.lastWriteTimeline = timeline
 		}
 	}
 	ab.mu.Unlock()
@@ -396,6 +401,7 @@ func (ab *AnalysisBuffer) ReadWindow() (window []byte, info WindowInfo, release 
 	tailStart := max(freshStart-int64(ab.overlapSize), ab.lastSplice)
 	info = WindowInfo{
 		LastWriteAt:     ab.lastWriteAt,
+		Timeline:        ab.lastWriteTimeline,
 		Backlog:         ab.ring.Length(),
 		FreshBytes:      fresh,
 		Gap:             gap,
@@ -449,6 +455,7 @@ func (ab *AnalysisBuffer) Reset() {
 	ab.addSpliceLocked(splice{pos: ab.readPos})
 	ab.generation = newGeneration()
 	ab.lastWriteAt = time.Time{}
+	ab.lastWriteTimeline = false
 	ab.mu.Unlock()
 }
 

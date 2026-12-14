@@ -97,6 +97,10 @@ type Processor struct {
 
 	pendingDetections map[string]PendingDetection
 	pendingMutex      sync.RWMutex // RWMutex to protect access to pendingDetections (RLock for snapshots)
+	// lastCaptureEnd tracks the latest capture time processed per source, used
+	// to evaluate pending-detection deadlines on the capture timeline for
+	// buffered/replayed sources. Guarded by pendingMutex.
+	lastCaptureEnd    map[string]time.Time
 	dogDetectionMutex sync.Mutex
 	detectionMutex    sync.RWMutex // Mutex to protect LastDogDetection and LastHumanDetection maps
 	vadGate           *vadGate     // Lazily-loaded Silero VAD speech gate for the privacy filter
@@ -356,6 +360,7 @@ type PendingDetection struct {
 	Count           int        // Total detection count across all models
 	ExtendedCapture bool       // Whether this detection uses extended capture
 	MaxDeadline     time.Time  // Absolute max flush time (FirstDetected + maxDuration); the privacy filter can hold a detection past it until its clip is scanned. Also caps the clip EndTime (see detectionEndTime); the saved clip ends PreCapture after it
+	Timeline        bool       // True when FlushDeadline and LastUpdated follow the source's capture timeline (buffered/replayed companion audio)
 
 	ModelContributions map[string]ModelContribution // Per-model detection data, keyed by model ID
 }
@@ -631,6 +636,7 @@ func New(settings *conf.Settings, ds datastore.Interface, repo datastore.Detecti
 		DynamicThresholds:  make(map[string]*DynamicThreshold),
 		pendingResets:      make(map[string]struct{}),
 		pendingDetections:  make(map[string]PendingDetection),
+		lastCaptureEnd:     make(map[string]time.Time),
 		controlChan:        make(chan string, 10),  // Buffered channel to prevent blocking
 		JobQueue:           jobqueue.NewJobQueue(), // Initialize the job queue
 	}
@@ -936,14 +942,23 @@ func (p *Processor) mergePendingHit(item *classifier.Results, det *Detections, h
 	defer p.pendingMutex.Unlock()
 
 	now := time.Now()
+	captureEnd := item.Audio.EndAt
+	useCaptureTimeline := item.Audio.Timeline && !captureEnd.IsZero()
+	timeBase := now
+	if useCaptureTimeline {
+		timeBase = captureEnd
+	}
 	mapKey := pendingKeyForDetection(item.Source.ID, det)
 
 	if existing, exists := p.pendingDetections[mapKey]; exists {
 		// Update the existing detection (may be from same or different model)
 		oldConfidence := existing.Confidence
 		previous := verdictOf(&existing.Detection.Result)
-		existing.LastUpdated = now
+		existing.LastUpdated = timeBase
 		existing.AudioCapturedAt = item.AudioCapturedAt
+		if useCaptureTimeline {
+			existing.Timeline = true
+		}
 		if confidence > existing.Confidence {
 			existing.Detection = *det
 			existing.Confidence = confidence
@@ -970,12 +985,16 @@ func (p *Processor) mergePendingHit(item *classifier.Results, det *Detections, h
 
 		p.pendingDetections[mapKey] = existing
 	} else {
+		lastUpdated := item.StartTime
+		if useCaptureTimeline {
+			lastUpdated = captureEnd
+		}
 		GetLogger().Info("Created new pending detection",
 			logger.String("species", commonName),
 			logger.Float64("confidence", confidence),
 			logger.String("source", p.getDisplayNameForSource(item.Source.ID)),
 			logger.String("model_id", item.ModelID),
-			logger.Time("flush_deadline", now.Add(detectionWindow)),
+			logger.Time("flush_deadline", timeBase.Add(detectionWindow)),
 			logger.String("operation", "create_pending_detection"))
 		var contrib ModelContribution
 		contrib.recordHit(confidence, hitAt)
@@ -987,10 +1006,13 @@ func (p *Processor) mergePendingHit(item *classifier.Results, det *Detections, h
 			FirstDetected:   item.StartTime,
 			CreatedAt:       now,
 			AudioCapturedAt: item.AudioCapturedAt,
-			LastUpdated:     item.StartTime,
+			LastUpdated:     lastUpdated,
 			// FlushDeadline is relative to NOW (not startTime) to ensure it's always in the future.
 			// startTime is backdated for audio extraction, but FlushDeadline needs to be a future deadline.
-			FlushDeadline:      now.Add(detectionWindow),
+			// For a companion timeline source, NOW is the capture end so compressed replay windows
+			// are measured in capture time rather than wall time.
+			FlushDeadline:      timeBase.Add(detectionWindow),
+			Timeline:           useCaptureTimeline,
 			Count:              1,
 			ModelContributions: map[string]ModelContribution{item.ModelID: contrib},
 		}
@@ -998,7 +1020,7 @@ func (p *Processor) mergePendingHit(item *classifier.Results, det *Detections, h
 
 	// Apply extended capture if species qualifies
 	if p.isExtendedCaptureSpecies(det.Result.Species.ScientificName) {
-		p.applyExtendedCapture(mapKey, now, detectionWindow)
+		p.applyExtendedCapture(mapKey, timeBase, detectionWindow)
 	}
 
 	// Note: the dynamic-threshold expiry timer is renewed only from approved,
@@ -1014,6 +1036,20 @@ func (p *Processor) mergePendingHit(item *classifier.Results, det *Detections, h
 //
 //nolint:gocritic // hugeParam: Pass by value is intentional - avoids pointer dereferencing in hot path
 func (p *Processor) processResults(settings *conf.Settings, item classifier.Results) []Detections {
+	// Advance the source's capture clock even for windows with no retained
+	// detections, so pending detections from a buffered/replayed source can
+	// flush once their capture-time window has passed.
+	if item.Audio.Timeline && !item.Audio.EndAt.IsZero() && item.Source.ID != "" {
+		p.pendingMutex.Lock()
+		if p.lastCaptureEnd == nil {
+			p.lastCaptureEnd = make(map[string]time.Time)
+		}
+		if prev, ok := p.lastCaptureEnd[item.Source.ID]; !ok || item.Audio.EndAt.After(prev) {
+			p.lastCaptureEnd[item.Source.ID] = item.Audio.EndAt
+		}
+		p.pendingMutex.Unlock()
+	}
+
 	// Pre-allocate slice with capacity for all results
 	detections := make([]Detections, 0, len(item.Results))
 
@@ -1032,7 +1068,7 @@ func (p *Processor) processResults(settings *conf.Settings, item classifier.Resu
 	// throttle.
 	feedThrottle := detectionThrottle(classifier.ModelRegistry[item.ModelID].Spec.ClipLength)
 	feedTime := time.Now().Add(-detection.DetectionTimeOffset)
-	if !item.Audio.EndAt.IsZero() {
+	if item.Audio.Timeline && !item.Audio.EndAt.IsZero() {
 		feedTime = item.Audio.EndAt.Add(-detection.DetectionTimeOffset)
 	}
 
@@ -1423,7 +1459,7 @@ func (p *Processor) createDetection(settings *conf.Settings, item classifier.Res
 	// A companion source provides the capture end of the window; without a
 	// timeline the original wall-clock behaviour is preserved.
 	detectionTime := time.Now().Add(-detection.DetectionTimeOffset)
-	if !item.Audio.EndAt.IsZero() {
+	if item.Audio.Timeline && !item.Audio.EndAt.IsZero() {
 		detectionTime = item.Audio.EndAt.Add(-detection.DetectionTimeOffset)
 	}
 
@@ -2170,7 +2206,15 @@ func (p *Processor) flushPendingDetections() (pendingCount, flushedCount int) {
 
 	for mapKey := range p.pendingDetections {
 		item := p.pendingDetections[mapKey]
-		if !now.After(item.FlushDeadline) {
+		evalNow := now
+		if item.Timeline {
+			if captureNow, ok := p.lastCaptureEnd[item.Source]; ok {
+				evalNow = captureNow
+			} else {
+				evalNow = item.FlushDeadline
+			}
+		}
+		if !evalNow.After(item.FlushDeadline) {
 			continue
 		}
 
@@ -2180,7 +2224,7 @@ func (p *Processor) flushPendingDetections() (pendingCount, flushedCount int) {
 		// One consistent read of the clip span, the source's latest speech hit and
 		// the privacy coverage: a chunk writes its hit before it publishes the
 		// coverage that includes it, so coverage seen here never lacks its hits.
-		priv := p.checkPrivacy(settings, &item, now)
+		priv := p.checkPrivacy(settings, &item, evalNow)
 
 		if shouldDiscard, reason := p.shouldDiscardDetection(&item, settings, itemMinDetections, &priv, cons); shouldDiscard {
 			// Aggregate daylight-filter discards into the periodic pipeline-stats
@@ -2203,7 +2247,7 @@ func (p *Processor) flushPendingDetections() (pendingCount, flushedCount int) {
 				logger.String("operation", "discard_detection"))
 			if reason == reasonPrivacyFilter && p.privacyRollup != nil {
 				rollupEvents = append(rollupEvents, discardEvent(item.Source, &priv.hit))
-				discardRecords = append(discardRecords, privacyDiscard(settings, &item, &priv, now))
+				discardRecords = append(discardRecords, privacyDiscard(settings, &item, &priv, evalNow))
 			}
 			delete(p.pendingDetections, mapKey)
 

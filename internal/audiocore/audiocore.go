@@ -42,6 +42,11 @@ type AudioFrame struct {
 	// Timestamp when this frame was captured.
 	Timestamp time.Time
 
+	// Timeline reports that Timestamp came from a companion capture timeline
+	// (buffered replay) rather than from time.Now(). Downstream code uses this
+	// to keep capture-time semantics separate from live-source wall time.
+	Timeline bool
+
 	// Ref, when non-nil, tracks pooled ownership of Data. Producers that
 	// allocate Data from a buffer.Manager pool attach a FrameRef whose
 	// release closure returns the slice. Ref is nil when Data is a plain

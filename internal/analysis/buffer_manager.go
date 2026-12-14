@@ -106,6 +106,7 @@ func (s *monitorTickState) windowAudio(info buffer.WindowInfo, bytesPerSecond in
 		ContiguousBytes: info.ContiguousBytes,
 		EndPos:          info.EndPos,
 		Generation:      info.Generation,
+		Timeline:        info.Timeline,
 	}
 }
 
@@ -685,9 +686,9 @@ func (m *BufferManager) processMonitorTick(
 		return true
 	}
 
-	audioCapturedAt := audio.EndAt
-	if audioCapturedAt.IsZero() {
-		audioCapturedAt = time.Now()
+	audioCapturedAt := time.Now()
+	if audio.Timeline && !audio.EndAt.IsZero() {
+		audioCapturedAt = audio.EndAt
 	}
 	beginTimeOffset := time.Duration(conf.Setting().Realtime.Audio.Export.PreCapture)*time.Second + detectionOffset
 	startTime := audioCapturedAt.Add(-beginTimeOffset)

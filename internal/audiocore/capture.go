@@ -409,6 +409,7 @@ func startCapture(
 			BitDepth:   bitDepth,
 			Channels:   cfg.Channels,
 			Timestamp:  frameTimestamp,
+			Timeline:   cfg.Timeline != nil,
 			Ref:        ref,
 		}
 
