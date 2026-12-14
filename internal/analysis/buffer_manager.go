@@ -685,9 +685,12 @@ func (m *BufferManager) processMonitorTick(
 		return true
 	}
 
-	audioCapturedAt := time.Now()
+	audioCapturedAt := audio.EndAt
+	if audioCapturedAt.IsZero() {
+		audioCapturedAt = time.Now()
+	}
 	beginTimeOffset := time.Duration(conf.Setting().Realtime.Audio.Export.PreCapture)*time.Second + detectionOffset
-	startTime := time.Now().Add(-beginTimeOffset)
+	startTime := audioCapturedAt.Add(-beginTimeOffset)
 
 	switch processErr := ProcessData(context.Background(), m.bn, m.bufferMgr, &ProcessRequest{
 		Data:            data,

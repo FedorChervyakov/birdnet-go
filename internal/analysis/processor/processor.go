@@ -1032,6 +1032,9 @@ func (p *Processor) processResults(settings *conf.Settings, item classifier.Resu
 	// throttle.
 	feedThrottle := detectionThrottle(classifier.ModelRegistry[item.ModelID].Spec.ClipLength)
 	feedTime := time.Now().Add(-detection.DetectionTimeOffset)
+	if !item.Audio.EndAt.IsZero() {
+		feedTime = item.Audio.EndAt.Add(-detection.DetectionTimeOffset)
+	}
 
 	// Process each result in item.Results
 	for _, result := range item.Results {
@@ -1416,9 +1419,13 @@ func (p *Processor) createDetection(settings *conf.Settings, item classifier.Res
 	// Get occurrence probability for this species at detection time
 	occurrence := p.Bn.GetSpeciesOccurrenceAtTime(result.Species, item.StartTime)
 
-	// Compute detection time once to ensure Result has consistent timestamp
-	// This prevents date mismatch around midnight when time.Now() would be called separately
+	// Compute detection time once to ensure Result has consistent timestamp.
+	// A companion source provides the capture end of the window; without a
+	// timeline the original wall-clock behaviour is preserved.
 	detectionTime := time.Now().Add(-detection.DetectionTimeOffset)
+	if !item.Audio.EndAt.IsZero() {
+		detectionTime = item.Audio.EndAt.Add(-detection.DetectionTimeOffset)
+	}
 
 	// Create the detection.Result
 	detectionResult := p.createDetectionResult(settings,

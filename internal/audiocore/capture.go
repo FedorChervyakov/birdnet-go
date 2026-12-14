@@ -339,6 +339,11 @@ func startCapture(
 	var captureDevice *malgo.Device
 	var formatType malgo.FormatType
 
+	// captureSample is the absolute stream position of the next frame. It is
+	// only advanced when a companion timeline is configured; without one the
+	// frame timestamp keeps the original time.Now() behaviour.
+	var captureSample int64
+
 	onReceiveFrames := func(_, pSamples []byte, _ uint32) {
 		defer func() {
 			if r := recover(); r != nil {
@@ -386,6 +391,16 @@ func startCapture(
 			bitDepth = formatBitDepth(formatType, cfg.BitDepth)
 		}
 
+		frameTimestamp := time.Now()
+		if cfg.Timeline != nil && cfg.SampleRate > 0 && len(out) > 0 {
+			bytesPerFrame := 2 * max(cfg.Channels, 1)
+			frames := int64(len(out) / bytesPerFrame)
+			if frames > 0 {
+				frameTimestamp = cfg.Timeline.TimeAtSample(captureSample + frames - 1)
+				captureSample += frames
+			}
+		}
+
 		frame := AudioFrame{
 			SourceID:   sourceID,
 			SourceName: selectedDevInfo.Name,
@@ -393,7 +408,7 @@ func startCapture(
 			SampleRate: cfg.SampleRate,
 			BitDepth:   bitDepth,
 			Channels:   cfg.Channels,
-			Timestamp:  time.Now(),
+			Timestamp:  frameTimestamp,
 			Ref:        ref,
 		}
 

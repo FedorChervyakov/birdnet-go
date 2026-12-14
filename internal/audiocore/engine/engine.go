@@ -428,6 +428,29 @@ func (e *AudioEngine) markFailed(sourceID string, t audiocore.SourceType) {
 // overwriting any state left on a reused entry. A failed add unregisters the
 // entry.
 func (e *AudioEngine) AddSource(cfg *audiocore.SourceConfig) (sourceID string, err error) {
+	// A companion source carries a batch manifest that maps the replayed stream
+	// sample index to capture UTC. Load it before registering the source so a bad
+	// manifest fails the add instead of producing a source with the wrong clock.
+	var timeline *audiocore.Timeline
+	if cfg.Type == audiocore.SourceTypeAudioCard && cfg.TimelinePath != "" {
+		timeline, err = audiocore.LoadTimeline(cfg.TimelinePath)
+		if err != nil {
+			return "", errors.New(err).
+				Component("audiocore.engine").
+				Category(errors.CategoryAudioSource).
+				Context("operation", "load_companion_timeline").
+				Context("source_id", cfg.ID).
+				Context("timeline_path", cfg.TimelinePath).
+				Build()
+		}
+		e.logger.Info("loaded companion capture timeline",
+			logger.String("source_id", cfg.ID),
+			logger.String("batch_id", timeline.BatchID),
+			logger.Int("sample_rate", timeline.SampleRate),
+			logger.Int("segments", len(timeline.Segments)),
+			logger.Time("anchor_utc", timeline.AnchorUTC))
+	}
+
 	// 1. Register the source.
 	src, err := e.registry.Register(cfg)
 	if err != nil {
@@ -512,6 +535,7 @@ func (e *AudioEngine) AddSource(cfg *audiocore.SourceConfig) (sourceID string, e
 			SampleRate: sampleRate,
 			BitDepth:   bitDepth,
 			Channels:   channels,
+			Timeline:   timeline,
 		}
 		e.logger.Info("starting audio card capture",
 			logger.String("source_id", sourceID),
@@ -723,10 +747,27 @@ func (e *AudioEngine) ReconfigureSource(sourceID string, newCfg *audiocore.Sourc
 				Build()
 		}
 	} else if newType == audiocore.SourceTypeAudioCard {
+		var timeline *audiocore.Timeline
+		if newCfg.TimelinePath != "" {
+			var tlErr error
+			timeline, tlErr = audiocore.LoadTimeline(newCfg.TimelinePath)
+			if tlErr != nil {
+				e.bufferMgr.DeallocateSource(sourceID)
+				e.markFailed(sourceID, newType)
+				return errors.New(tlErr).
+					Component("audiocore.engine").
+					Category(errors.CategoryAudioSource).
+					Context("operation", "load_companion_timeline").
+					Context("source_id", sourceID).
+					Context("timeline_path", newCfg.TimelinePath).
+					Build()
+			}
+		}
 		devCfg := audiocore.DeviceConfig{
 			SampleRate: sampleRate,
 			BitDepth:   bitDepth,
 			Channels:   channels,
+			Timeline:   timeline,
 		}
 		if err := e.deviceMgr.StartCapture(sourceID, newCfg.ConnectionString, devCfg); err != nil {
 			e.bufferMgr.DeallocateSource(sourceID)

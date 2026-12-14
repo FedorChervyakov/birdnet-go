@@ -245,12 +245,21 @@ func NewAnalysisBuffer(capacity, overlapSize, readSize int, sourceID string, log
 // bytes of a refused write count toward the positions reported in WindowInfo, so
 // the loss leaves a hole there even when the ring had been drained.
 //
-// Write is safe for concurrent use.
+// Write appends data with the current wall-clock time.
 func (ab *AnalysisBuffer) Write(data []byte) error {
+	return ab.WriteAt(data, time.Now())
+}
+
+// WriteAt appends data and records at as the capture time of the last sample
+// in the write. A companion source uses this to keep WindowInfo.LastWriteAt on
+// the capture timeline; a zero at falls back to the wall clock.
+func (ab *AnalysisBuffer) WriteAt(data []byte, at time.Time) error {
 	if len(data) == 0 {
 		return nil
 	}
-	now := time.Now()
+	if at.IsZero() {
+		at = time.Now()
+	}
 	ab.mu.Lock()
 	ab.writtenBytes += int64(len(data))
 	var err error
@@ -273,7 +282,7 @@ func (ab *AnalysisBuffer) Write(data []byte) error {
 		}
 		if _, err = ab.ring.Write(data); err == nil {
 			ab.writePos += int64(len(data))
-			ab.lastWriteAt = now
+			ab.lastWriteAt = at
 		}
 	}
 	ab.mu.Unlock()

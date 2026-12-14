@@ -246,6 +246,11 @@ type SourceConfig struct {
 	// ConnectionString is the raw URL or device path (treated as sensitive).
 	ConnectionString string
 
+	// TimelinePath is an optional companion batch manifest. When set for a
+	// local audio card, the capture path timestamps frames from the manifest's
+	// capture timeline instead of time.Now().
+	TimelinePath string
+
 	// SampleRate is the desired output sample rate in Hz (what the pipeline expects).
 	SampleRate int
 

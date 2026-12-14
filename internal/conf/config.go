@@ -107,6 +107,7 @@ type AudioSourceConfig struct {
 	Gain       float64            `yaml:"gain" json:"gain" mapstructure:"gain"`                                       // Input gain in dB (0 = no adjustment)
 	Model      string             `yaml:"model,omitempty" json:"model,omitempty" mapstructure:"model"`                // AI model: "" or "birdnet" (default), "perch_v2", "bat" (future)
 	Models     []string           `yaml:"models,omitempty" json:"models,omitempty" mapstructure:"models"`             // Model IDs for this source (e.g., ["birdnet", "perch_v2"])
+	Timeline   string             `yaml:"timeline,omitempty" json:"timeline,omitempty" mapstructure:"timeline"`       // Optional companion batch manifest; fork-only
 	Equalizer  *EqualizerSettings `yaml:"equalizer,omitempty" json:"equalizer,omitempty" mapstructure:"equalizer"`    // Per-source EQ (nil = use global)
 	QuietHours QuietHoursConfig   `yaml:"quietHours" json:"quietHours" mapstructure:"quietHours"`                     // Per-source quiet hours
 }

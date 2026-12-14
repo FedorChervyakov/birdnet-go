@@ -58,6 +58,11 @@ type DeviceConfig struct {
 
 	// Channels count (e.g., 1 for mono).
 	Channels int
+
+	// Timeline is an optional companion capture timeline. When non-nil, the
+	// capture callback stamps each frame with the capture time of its last
+	// sample instead of time.Now().
+	Timeline *Timeline
 }
 
 // ActiveDevice holds the runtime state for a running capture session.

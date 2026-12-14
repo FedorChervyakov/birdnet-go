@@ -2117,6 +2117,7 @@ func (p *AudioPipelineService) buildSourceConfigs(fallbackSources map[string]str
 				DisplayName:      src.Name,
 				Type:             sourceType,
 				ConnectionString: device,
+				TimelinePath:     src.Timeline,
 				SampleRate:       sampleRate,
 				BitDepth:         conf.BitDepth,
 				Channels:         1,
