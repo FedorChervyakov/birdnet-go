@@ -63,6 +63,23 @@ func NewDetectionEvent(
 	isNewSpecies bool,
 	daysSinceFirstSeen int,
 ) (DetectionEvent, error) {
+	return NewDetectionEventAt(speciesName, scientificName, confidence, location, isNewSpecies, daysSinceFirstSeen, time.Now())
+}
+
+// NewDetectionEventAt creates a detection event with an explicit event time.
+// Timeline sources pass the capture/detection time; a zero time falls back to now.
+func NewDetectionEventAt(
+	speciesName string,
+	scientificName string,
+	confidence float64,
+	location string,
+	isNewSpecies bool,
+	daysSinceFirstSeen int,
+	timestamp time.Time,
+) (DetectionEvent, error) {
+	if timestamp.IsZero() {
+		timestamp = time.Now()
+	}
 	// Validate input parameters to prevent invalid DetectionEvent instances
 	if speciesName == "" {
 		return nil, errors.Newf("NewDetectionEvent: speciesName cannot be empty").
@@ -95,7 +112,7 @@ func NewDetectionEvent(
 		speciesName:        speciesName,
 		scientificName:     scientificName,
 		confidence:         confidence,
-		timestamp:          time.Now(),
+		timestamp:          timestamp,
 		location:           location,
 		metadata:           make(map[string]any),
 		isNewSpecies:       isNewSpecies,

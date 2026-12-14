@@ -143,6 +143,10 @@ type AudioSource struct {
 	// Gain is the configured input gain in dB. 0 means no adjustment.
 	Gain float64 `json:"gain"`
 
+	// Timeline reports that the source has a companion capture timeline manifest.
+	// Timeline sources get extra analysis-ring headroom to avoid overwrite loss.
+	Timeline bool `json:"timeline,omitempty"`
+
 	// State is the current operational state of the source.
 	State SourceState `json:"state"`
 

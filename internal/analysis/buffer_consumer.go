@@ -174,7 +174,7 @@ func (c *BufferConsumer) Write(frame audiocore.AudioFrame) error { //nolint:gocr
 			logger.String("source_id", sourceID),
 			logger.String("consumer_id", c.id),
 			logger.String("operation", "buffer_consumer_write"))
-	} else if writeErr := cb.Write(frame.Data); writeErr != nil {
+	} else if writeErr := cb.WriteAt(frame.Data, frame.Timestamp, frame.Timeline); writeErr != nil {
 		GetLogger().Warn("failed to write to capture buffer",
 			logger.String("source_id", sourceID),
 			logger.Error(writeErr),

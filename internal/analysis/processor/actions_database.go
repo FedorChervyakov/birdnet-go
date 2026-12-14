@@ -556,13 +556,14 @@ func (a *DatabaseAction) shouldSuppressNewSpeciesNotification() (suppress bool, 
 func (a *DatabaseAction) createDetectionEvent(isNewSpecies bool, daysSinceFirstSeen int) events.DetectionEvent {
 	displayLocation := a.Result.AudioSource.DisplayName
 
-	detectionEvent, err := events.NewDetectionEvent(
+	detectionEvent, err := events.NewDetectionEventAt(
 		a.Result.Species.CommonName,
 		a.Result.Species.ScientificName,
 		a.Result.Confidence,
 		displayLocation,
 		isNewSpecies,
 		daysSinceFirstSeen,
+		a.Result.Timestamp,
 	)
 	if err != nil {
 		if a.Settings.Debug {

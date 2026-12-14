@@ -1245,6 +1245,17 @@ func (p *AudioPipelineService) registerConsumersForSources(sourceIDs []string, s
 				continue
 			}
 			ringBytes, overlapBytes, readSize := analysisBufferGeometry(modelInfos[i].Spec, modelInfos[i].Overlap)
+			// A companion timeline source is replayed at 1x-5x while the monitor
+			// polls every 100 ms. The stock one-clip ring overwrites unread audio
+			// between a full ring and the next poll (worse at higher replay
+			// rates); give timeline sources a second clip of headroom so windows
+			// stay contiguous and on the capture-time grid.
+			if src != nil && src.Timeline {
+				const timelineRingWindows = 2
+				if minRing := timelineRingWindows * modelInfos[i].Spec.ClipSizeBytes(); ringBytes < minRing {
+					ringBytes = minRing
+				}
+			}
 			if allocErr := bufMgr.AllocateAnalysis(sid, modelInfos[i].ID, ringBytes, overlapBytes, readSize); allocErr != nil {
 				log.Warn("failed to allocate analysis buffer",
 					logger.String("source_id", sid),

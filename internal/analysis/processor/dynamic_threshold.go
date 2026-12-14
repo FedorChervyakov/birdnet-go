@@ -50,6 +50,9 @@ type DynamicThreshold struct {
 	// this threshold; initialized to the creation time. Persisted so the stored value
 	// reflects a real trigger rather than the periodic flush time (#4195).
 	LastTriggered time.Time
+	// Timeline marks a threshold whose timestamps follow a companion capture timeline.
+	// Wall-clock cleanup skips timeline entries; expiry is evaluated on event time.
+	Timeline bool
 }
 
 // effectiveDynamicThreshold computes the applied threshold from a model-specific
@@ -66,6 +69,12 @@ func effectiveDynamicThreshold(base float64, level int, minThreshold float64) fl
 
 // addSpeciesToDynamicThresholds adds a species to the dynamic thresholds map if it doesn't already exist.
 func (p *Processor) addSpeciesToDynamicThresholds(speciesLowercase, scientificName string, baseThreshold float32) {
+	p.addSpeciesToDynamicThresholdsAt(speciesLowercase, scientificName, baseThreshold, time.Now(), false)
+}
+
+// addSpeciesToDynamicThresholdsAt is the timestamp-aware variant used by
+// timeline sources. at/timeline are the event clock for the new entry.
+func (p *Processor) addSpeciesToDynamicThresholdsAt(speciesLowercase, scientificName string, baseThreshold float32, at time.Time, timeline bool) {
 	// The species (lowercase common name) is the identity key, in memory and when
 	// persisted (#4195). Never admit an empty key: it cannot be persisted and would
 	// simulate learning for a phantom species that silently consumes memory.
@@ -74,6 +83,10 @@ func (p *Processor) addSpeciesToDynamicThresholds(speciesLowercase, scientificNa
 	}
 
 	settings := p.currentSettings()
+	now := at
+	if now.IsZero() {
+		now = time.Now()
+	}
 
 	// Lock the mutex to ensure thread-safe access to the DynamicThresholds map
 	p.thresholdsMutex.Lock()
@@ -88,7 +101,6 @@ func (p *Processor) addSpeciesToDynamicThresholds(speciesLowercase, scientificNa
 			log := GetLogger()
 			log.Debug("Initializing dynamic threshold", logger.String("species", speciesLowercase))
 		}
-		now := time.Now()
 		p.DynamicThresholds[speciesLowercase] = &DynamicThreshold{
 			Level:          0,
 			BaseThreshold:  float64(baseThreshold),
@@ -98,10 +110,16 @@ func (p *Processor) addSpeciesToDynamicThresholds(speciesLowercase, scientificNa
 			ScientificName: scientificName,
 			FirstCreated:   now,
 			LastTriggered:  now,
+			Timeline:       timeline,
 		}
-	} else if existing.ScientificName == "" && scientificName != "" {
-		// Update scientific name if it was missing
-		existing.ScientificName = scientificName
+	} else {
+		if existing.ScientificName == "" && scientificName != "" {
+			// Update scientific name if it was missing
+			existing.ScientificName = scientificName
+		}
+		if timeline {
+			existing.Timeline = true
+		}
 	}
 }
 
@@ -111,6 +129,12 @@ func (p *Processor) addSpeciesToDynamicThresholds(speciesLowercase, scientificNa
 // Note: This function may reset expired thresholds as a side effect.
 // If isCustomThreshold is true (species has a user-configured threshold), the function returns it unchanged.
 func (p *Processor) getAdjustedConfidenceThreshold(speciesLowercase string, baseThreshold float32, isCustomThreshold bool) float32 {
+	return p.getAdjustedConfidenceThresholdAt(speciesLowercase, baseThreshold, isCustomThreshold, time.Now(), false)
+}
+
+// getAdjustedConfidenceThresholdAt evaluates threshold expiry on the supplied
+// event clock. Timeline sources pass capture time; live sources use wall time.
+func (p *Processor) getAdjustedConfidenceThresholdAt(speciesLowercase string, baseThreshold float32, isCustomThreshold bool, at time.Time, timeline bool) float32 {
 	// If this is a custom user-configured threshold, respect it and don't apply dynamic adjustments.
 	if isCustomThreshold {
 		return baseThreshold
@@ -131,7 +155,13 @@ func (p *Processor) getAdjustedConfidenceThreshold(speciesLowercase string, base
 		return baseThreshold
 	}
 
-	now := time.Now()
+	now := at
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if timeline {
+		dt.Timeline = true
+	}
 
 	// Check for expired thresholds and reset if needed
 	// Guard ensures we only reset if not already at base state (prevents redundant work)
@@ -148,7 +178,7 @@ func (p *Processor) getAdjustedConfidenceThreshold(speciesLowercase string, base
 
 		if previousLevel != 0 {
 			resetValue := effectiveDynamicThreshold(float64(baseThreshold), 0, minThreshold)
-			p.recordThresholdEvent(speciesLowercase, dt.ScientificName, previousLevel, 0, previousValue, resetValue, changeReasonExpiry, 0)
+			p.recordThresholdEventAt(speciesLowercase, dt.ScientificName, previousLevel, 0, previousValue, resetValue, changeReasonExpiry, 0, now)
 		}
 	}
 
@@ -178,8 +208,16 @@ func (b *thresholdResetBarrier) covers(species string) bool {
 // save waits in its own goroutine until the reset's deletes return; the caller
 // never waits.
 func (p *Processor) recordThresholdEvent(speciesName, scientificName string, previousLevel, newLevel int, previousValue, newValue float64, changeReason string, confidence float64) {
+	p.recordThresholdEventAt(speciesName, scientificName, previousLevel, newLevel, previousValue, newValue, changeReason, confidence, time.Now())
+}
+
+func (p *Processor) recordThresholdEventAt(speciesName, scientificName string, previousLevel, newLevel int, previousValue, newValue float64, changeReason string, confidence float64, at time.Time) {
 	if p.Ds == nil {
 		return
+	}
+	createdAt := at
+	if createdAt.IsZero() {
+		createdAt = time.Now()
 	}
 
 	event := &datastore.ThresholdEvent{
@@ -191,7 +229,7 @@ func (p *Processor) recordThresholdEvent(speciesName, scientificName string, pre
 		NewValue:       newValue,
 		ChangeReason:   changeReason,
 		Confidence:     confidence,
-		CreatedAt:      time.Now(),
+		CreatedAt:      createdAt,
 	}
 
 	var wait chan struct{}
@@ -224,6 +262,13 @@ func (p *Processor) recordThresholdEvent(speciesName, scientificName string, pre
 // detection (already computed by the caller); it is recorded as display metadata
 // and used to compute the recorded event value, never to key the entry.
 func (p *Processor) LearnFromApprovedDetection(speciesLowercase, scientificName string, confidence, baseThreshold float32) {
+	p.LearnFromApprovedDetectionAt(speciesLowercase, scientificName, confidence, baseThreshold, time.Now(), false)
+}
+
+// LearnFromApprovedDetectionAt is the timestamp-aware learning path. Timeline
+// sources pass capture time so the validity timer and learning cooldown follow
+// the capture timeline instead of wall time.
+func (p *Processor) LearnFromApprovedDetectionAt(speciesLowercase, scientificName string, confidence, baseThreshold float32, at time.Time, timeline bool) {
 	settings := p.currentSettings()
 	if !settings.Realtime.DynamicThreshold.Enabled {
 		return
@@ -248,8 +293,13 @@ func (p *Processor) LearnFromApprovedDetection(speciesLowercase, scientificName 
 		learningCooldown = minCooldown
 	}
 
+	now := at
+	if now.IsZero() {
+		now = time.Now()
+	}
+
 	// Ensure species exists in threshold map (reuses existing initialization logic)
-	p.addSpeciesToDynamicThresholds(speciesLowercase, scientificName, baseThreshold)
+	p.addSpeciesToDynamicThresholdsAt(speciesLowercase, scientificName, baseThreshold, now, timeline)
 
 	p.thresholdsMutex.Lock()
 	defer p.thresholdsMutex.Unlock()
@@ -262,9 +312,11 @@ func (p *Processor) LearnFromApprovedDetection(speciesLowercase, scientificName 
 	}
 
 	minThreshold := settings.Realtime.DynamicThreshold.Min
-	now := time.Now()
 	previousLevel := dt.Level
 	previousValue := effectiveDynamicThreshold(dt.BaseThreshold, previousLevel, minThreshold)
+	if timeline {
+		dt.Timeline = true
+	}
 
 	// Always extend the timer when we see an approved high-confidence detection
 	dt.Timer = now.Add(time.Duration(dt.ValidHours) * time.Hour)
@@ -302,8 +354,8 @@ func (p *Processor) LearnFromApprovedDetection(speciesLowercase, scientificName 
 
 	// Record event if level changed
 	if dt.Level != previousLevel {
-		p.recordThresholdEvent(speciesLowercase, dt.ScientificName, previousLevel, dt.Level,
-			previousValue, newValue, changeReasonHighConfidence, float64(confidence))
+		p.recordThresholdEventAt(speciesLowercase, dt.ScientificName, previousLevel, dt.Level,
+			previousValue, newValue, changeReasonHighConfidence, float64(confidence), now)
 	}
 
 	if settings.Realtime.DynamicThreshold.Debug {
@@ -339,6 +391,11 @@ func (p *Processor) cleanUpDynamicThresholds() {
 
 	// Iterate through all species in the DynamicThresholds map
 	for species, dt := range p.DynamicThresholds {
+		// Timeline thresholds follow capture time, not wall time; their expiry is
+		// handled on event time by getAdjustedConfidenceThresholdAt.
+		if dt.Timeline {
+			continue
+		}
 		// Check if the threshold for this species is stale
 		if now.Sub(dt.Timer) > staleDuration {
 			// If debug mode is enabled, log the removal of the stale threshold

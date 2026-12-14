@@ -51,6 +51,8 @@ type CaptureBuffer struct {
 	bufferSize        int
 	bufferDuration    time.Duration
 	startTime         time.Time // wall-clock anchor for external APIs
+	timeline          bool      // true when startTime follows a companion capture timeline
+	timelineOrigin    time.Time // capture time of the first sample written
 	firstWriteTime    time.Time // wall-clock time of the first Write, for lag diagnostics
 	lastWriteTime     time.Time // wall-clock time of the latest Write, for gap diagnostics
 	initialized       bool
@@ -138,14 +140,25 @@ func (cb *CaptureBuffer) Initialized() bool {
 // captureWriteGapLogThreshold and the completion of the first lap, each with
 // the lag that lagSinceFirstWrite reports.
 //
-// Empty data is silently ignored. Write is safe for concurrent use.
+// Write stores data with wall-clock timing.
 func (cb *CaptureBuffer) Write(data []byte) error {
+	return cb.WriteAt(data, time.Now(), false)
+}
+
+// WriteAt stores data and records at as the capture time of the last sample.
+// When timeline is true, startTime follows the capture timeline: the first
+// write anchors the capture time of its first sample and later writes advance
+// startTime by whole frames as the ring wraps. Live sources call Write with
+// timeline=false and keep the original wall-clock behaviour.
+func (cb *CaptureBuffer) WriteAt(data []byte, at time.Time, timeline bool) error {
 	if len(data) == 0 {
 		return nil
 	}
-
+	if at.IsZero() {
+		at = time.Now()
+	}
 	// Log outside the lock so a slow log sink cannot hold up readers.
-	cb.write(data).log(cb.source)
+	cb.writeAt(data, at, timeline).log(cb.source)
 	return nil
 }
 
@@ -195,30 +208,52 @@ func (cb *CaptureBuffer) lagSinceFirstWrite(now time.Time) time.Duration {
 	return now.Sub(cb.firstWriteTime) - cb.writtenDuration(cb.totalBytesWritten)
 }
 
-// write stores data in the ring under the lock and returns what Write logs.
+// write preserves the original wall-clock helper used by diagnostics tests.
 func (cb *CaptureBuffer) write(data []byte) captureWriteDiagnostics {
+	return cb.writeAt(data, time.Now(), false)
+}
+
+// writeAt stores data in the ring under the lock and returns what Write logs.
+func (cb *CaptureBuffer) writeAt(data []byte, at time.Time, timeline bool) captureWriteDiagnostics {
 	cb.lock.Lock()
 	defer cb.lock.Unlock()
 
 	now := time.Now()
-	var diag captureWriteDiagnostics
-	if !cb.initialized {
-		cb.startTime = now
-		cb.firstWriteTime = now
-		cb.initialized = true
-	} else {
-		diag.gap = now.Sub(cb.lastWriteTime)
+	eventTime := at
+	if !timeline {
+		eventTime = now
 	}
-	cb.lastWriteTime = now
+	var diag captureWriteDiagnostics
 
-	prevIndex := cb.writeIndex
 	dataLen := len(data)
-
 	// If data is larger than the buffer, keep only the tail.
 	if dataLen > cb.bufferSize {
 		data = data[dataLen-cb.bufferSize:]
 		dataLen = cb.bufferSize
 	}
+
+	if !cb.initialized {
+		if timeline {
+			frames := dataLen / cb.bytesPerSample
+			firstSampleAt := eventTime
+			if frames > 0 {
+				firstSampleAt = eventTime.Add(-time.Duration(frames-1) * time.Second / time.Duration(cb.sampleRate))
+			}
+			cb.timeline = true
+			cb.timelineOrigin = firstSampleAt
+			cb.startTime = firstSampleAt
+		} else {
+			cb.timeline = false
+			cb.startTime = now
+		}
+		cb.firstWriteTime = eventTime
+		cb.initialized = true
+	} else {
+		diag.gap = eventTime.Sub(cb.lastWriteTime)
+	}
+	cb.lastWriteTime = eventTime
+
+	prevIndex := cb.writeIndex
 
 	remaining := cb.bufferSize - cb.writeIndex
 	if dataLen <= remaining {
@@ -241,12 +276,16 @@ func (cb *CaptureBuffer) write(data []byte) captureWriteDiagnostics {
 		diag.firstLap = !cb.wrapped
 		cb.wrapped = true
 	}
-	if cb.wrapped {
+	if cb.timeline {
+		logicalWindowBytes := min(cb.totalBytesWritten, int64(cb.bufferDuration.Seconds())*int64(cb.sampleRate)*int64(cb.bytesPerSample))
+		oldestFrames := (cb.totalBytesWritten - logicalWindowBytes) / int64(cb.bytesPerSample)
+		cb.startTime = cb.timelineOrigin.Add(time.Duration(oldestFrames) * time.Second / time.Duration(cb.sampleRate))
+	} else if cb.wrapped {
 		cb.startTime = now.Add(-cb.bufferDuration)
 	}
 
 	if diag.logged() {
-		diag.lag = cb.lagSinceFirstWrite(now)
+		diag.lag = cb.lagSinceFirstWrite(eventTime)
 	}
 	return diag
 }
@@ -466,6 +505,8 @@ func (cb *CaptureBuffer) Reset() {
 	cb.initialized = false
 	cb.wrapped = false
 	cb.startTime = time.Time{}
+	cb.timeline = false
+	cb.timelineOrigin = time.Time{}
 	cb.firstWriteTime = time.Time{}
 	cb.lastWriteTime = time.Time{}
 }

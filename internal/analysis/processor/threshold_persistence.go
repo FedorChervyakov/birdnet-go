@@ -189,7 +189,7 @@ func (p *Processor) convertThresholdsForPersistence(settings *conf.Settings) (db
 			continue
 		}
 
-		if now.After(threshold.Timer) {
+		if !threshold.Timeline && now.After(threshold.Timer) {
 			expiredSpecies = append(expiredSpecies, speciesName)
 			if settings.Realtime.DynamicThreshold.Debug {
 				GetLogger().Debug("Found expired threshold during persistence",

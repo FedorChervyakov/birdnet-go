@@ -143,6 +143,7 @@ func (r *SourceRegistry) Register(cfg *SourceConfig) (*AudioSource, error) {
 		MediaMode:                 cfg.MediaMode,
 		Transport:                 cfg.Transport,
 		Gain:                      cfg.Gain,
+		Timeline:                  cfg.TimelinePath != "",
 		State:                     SourceInactive,
 		RegisteredAt:              time.Now(),
 		LastSeen:                  time.Now(),

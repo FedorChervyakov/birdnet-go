@@ -1068,8 +1068,11 @@ func (p *Processor) processResults(settings *conf.Settings, item classifier.Resu
 	// throttle.
 	feedThrottle := detectionThrottle(classifier.ModelRegistry[item.ModelID].Spec.ClipLength)
 	feedTime := time.Now().Add(-detection.DetectionTimeOffset)
-	if item.Audio.Timeline && !item.Audio.EndAt.IsZero() {
+	filterAt := time.Now()
+	filterTimeline := item.Audio.Timeline && !item.Audio.EndAt.IsZero()
+	if filterTimeline {
 		feedTime = item.Audio.EndAt.Add(-detection.DetectionTimeOffset)
+		filterAt = item.Audio.EndAt
 	}
 
 	// Process each result in item.Results
@@ -1100,7 +1103,7 @@ func (p *Processor) processResults(settings *conf.Settings, item classifier.Resu
 		baseThreshold := p.getBaseConfidenceThreshold(settings, commonName, scientificName, item.ModelID)
 
 		// Check if detection should be filtered
-		shouldSkip, _ := p.shouldFilterDetection(settings, result, commonName, scientificName, speciesLowercase, baseThreshold, item.Source.ID, item.ModelID)
+		shouldSkip, _ := p.shouldFilterDetectionAt(settings, result, commonName, scientificName, speciesLowercase, baseThreshold, item.Source.ID, item.ModelID, filterAt, filterTimeline)
 
 		// Record every prediction above the base confidence threshold in the
 		// per-model "Last heard" diagnostic feed, including non-avian classes,
@@ -1315,6 +1318,10 @@ func isFiniteConfidence(c float32) bool {
 
 // shouldFilterDetection checks if a detection should be filtered out
 func (p *Processor) shouldFilterDetection(settings *conf.Settings, result datastore.Results, commonName, scientificName, speciesLowercase string, baseThreshold float32, source, modelID string) (shouldFilter bool, confidenceThreshold float32) {
+	return p.shouldFilterDetectionAt(settings, result, commonName, scientificName, speciesLowercase, baseThreshold, source, modelID, time.Now(), false)
+}
+
+func (p *Processor) shouldFilterDetectionAt(settings *conf.Settings, result datastore.Results, commonName, scientificName, speciesLowercase string, baseThreshold float32, source, modelID string, at time.Time, timeline bool) (shouldFilter bool, confidenceThreshold float32) {
 	// A non-finite confidence (NaN or Inf) is a classifier fault, not a score. NaN
 	// compares false against every threshold, so the "<= threshold" gate below
 	// would let it through and it would be saved as a detection, with a "NaNp"
@@ -1373,7 +1380,7 @@ func (p *Processor) shouldFilterDetection(settings *conf.Settings, result datast
 		// Use lookupSpeciesConfig to support both common name and scientific name lookups
 		config, exists := lookupSpeciesConfig(settings.Realtime.Species.Config, commonName, scientificName)
 		isCustomThreshold := exists && config.Threshold > 0
-		confidenceThreshold = p.getAdjustedConfidenceThreshold(speciesLowercase, baseThreshold, isCustomThreshold)
+		confidenceThreshold = p.getAdjustedConfidenceThresholdAt(speciesLowercase, baseThreshold, isCustomThreshold, at, timeline)
 	} else {
 		confidenceThreshold = baseThreshold
 	}
@@ -1473,7 +1480,11 @@ func (p *Processor) createDetection(settings *conf.Settings, item classifier.Res
 		item.ElapsedTime, occurrence,
 		item.ModelID,
 		result.Species)
-	detectionResult.ClipName = p.resolveClipName(settings, &detectionResult, scientificName, result.Confidence)
+	clipTime := time.Now()
+	if item.Audio.Timeline && !detectionTime.IsZero() {
+		clipTime = detectionTime
+	}
+	detectionResult.ClipName = p.resolveClipNameAt(settings, &detectionResult, scientificName, result.Confidence, clipTime)
 	// The planned rate depends on the container the clip name carries, so it is
 	// planned only now (0 when export is off and the name is empty).
 	detectionResult.ClipSampleRate = plannedClipSampleRate(&detectionResult, &settings.Realtime.Audio.Export)
@@ -1767,11 +1778,21 @@ func modelGlobalConfidenceThreshold(settings *conf.Settings, modelID string) flo
 // audio playback per detection under runtime toggling of the export setting.
 // res supplies the model and sample rate the name's container is chosen from.
 func (p *Processor) resolveClipName(settings *conf.Settings, res *detection.Result, scientificName string, confidence float32) string {
+	return p.resolveClipNameAt(settings, res, scientificName, confidence, time.Now())
+}
+
+// resolveClipNameAt is resolveClipName using an explicit clip timestamp. A
+// companion timeline source passes its detection capture time so the clip
+// directory and filename use the capture date, not the processing date.
+func (p *Processor) resolveClipNameAt(settings *conf.Settings, res *detection.Result, scientificName string, confidence float32, at time.Time) string {
 	if !settings.Realtime.Audio.Export.Enabled {
 		return ""
 	}
+	if at.IsZero() {
+		at = time.Now()
+	}
 
-	clipName := p.generateClipName(settings, scientificName, confidence)
+	clipName := p.generateClipNameAt(settings, scientificName, confidence, at)
 	return p.applyExportFormatExtension(settings, clipName, res)
 }
 
@@ -1802,7 +1823,15 @@ func (p *Processor) applyExportFormatExtension(settings *conf.Settings, clipName
 
 // generateClipName generates a clip name for the given scientific name and confidence.
 func (p *Processor) generateClipName(settings *conf.Settings, scientificName string, confidence float32) string {
-	return p.buildClipPath(settings, scientificName, confidence, 0, time.Now())
+	return p.generateClipNameAt(settings, scientificName, confidence, time.Now())
+}
+
+// generateClipNameAt generates a clip name using an explicit timestamp.
+func (p *Processor) generateClipNameAt(settings *conf.Settings, scientificName string, confidence float32, at time.Time) string {
+	if at.IsZero() {
+		at = time.Now()
+	}
+	return p.buildClipPath(settings, scientificName, confidence, 0, at)
 }
 
 // generateClipNameWithDuration creates a clip filename with duration suffix.
@@ -2053,10 +2082,14 @@ func (p *Processor) processApprovedDetection(item *PendingDetection, speciesName
 	// Only learn for models whose max confidence exceeds that model's own base threshold
 	// to avoid lowering thresholds based on weak signals that rode on another model's strength.
 	scientificName := item.Detection.Result.Species.ScientificName
+	learnAt := time.Now()
+	if item.Timeline && !item.Detection.Result.Timestamp.IsZero() {
+		learnAt = item.Detection.Result.Timestamp
+	}
 	for modelID, contrib := range item.ModelContributions {
 		baseThreshold := float64(p.getBaseConfidenceThreshold(settings, speciesName, scientificName, modelID))
 		if contrib.MaxConfidence >= baseThreshold {
-			p.LearnFromApprovedDetection(speciesName, scientificName, float32(contrib.MaxConfidence), float32(baseThreshold))
+			p.LearnFromApprovedDetectionAt(speciesName, scientificName, float32(contrib.MaxConfidence), float32(baseThreshold), learnAt, item.Timeline)
 		}
 	}
 
